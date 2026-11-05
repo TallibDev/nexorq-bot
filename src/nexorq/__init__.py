@@ -1,0 +1,1 @@
+"""NEXORQ application."""
