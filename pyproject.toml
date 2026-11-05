@@ -1,0 +1,48 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "nexorq"
+version = "0.1.0.dev0"
+description = "NEXORQ — персональный новостной Telegram-бот"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+dependencies = [
+  "aiohttp>=3.13,<4",
+  "aiogram>=3.31,<4",
+  "alembic>=1.20,<2",
+  "pydantic-settings>=2.10,<3",
+  "psycopg[binary]>=3.2,<4",
+  "sqlalchemy[asyncio]>=2.1,<3",
+  "tzdata>=2025.2",
+  "pillow>=11.3,<13",
+]
+
+[dependency-groups]
+dev = [
+  "build>=1.2,<2",
+  "pytest>=8.4,<10",
+  "pytest-asyncio>=1.1,<2",
+  "ruff>=0.14,<1",
+]
+
+[project.scripts]
+nexorq = "nexorq.bootstrap.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/nexorq"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["integration: требует отдельную тестовую PostgreSQL"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]

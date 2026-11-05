@@ -1,0 +1,21 @@
+name: nexorq-local
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: nexorq
+      POSTGRES_USER: nexorq
+      POSTGRES_PASSWORD: ${NEXORQ_DB_PASSWORD:?Set NEXORQ_DB_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nexorq -d nexorq"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  postgres_data:
