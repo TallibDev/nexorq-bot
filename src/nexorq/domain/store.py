@@ -25,10 +25,11 @@ from nexorq.domain.models import (
     User,
     utcnow,
 )
+from nexorq.news.feeds import COUNTRY_BY_SOURCE
 
 TOPICS = {
     "world": "Мир",
-    "ukraine": "Украина",
+    "country": "Моя страна",
     "economy": "Экономика",
     "business": "Бизнес",
     "technology": "Технологии",
@@ -62,6 +63,23 @@ EDITABLE = (
 )
 
 
+def canonical_topic(key: str) -> str:
+    # Older profiles used the same slot for Ukraine only.
+    return "country" if key == "ukraine" else key
+
+
+def profile_country(user: User) -> str | None:
+    return user.country_code or ("UA" if user.region == "ua" else None)
+
+
+def _country_filter(country: str | None):
+    if country is None:
+        return false()
+    sources = [key for key, code in COUNTRY_BY_SOURCE.items() if code == country]
+    matches = Article.source_key.in_(sources)
+    return or_(matches, Article.category == "ukraine") if country == "UA" else matches
+
+
 def validate_changes(changes: dict) -> dict:
     if not changes.keys() <= EDITABLE:
         raise ValueError("Неизвестная настройка")
@@ -89,10 +107,10 @@ def validate_changes(changes: dict) -> dict:
             raise ValueError("Выберите язык")
         if key in ("topics", "notify_topics"):
             if not isinstance(value, list) or any(
-                not isinstance(t, str) or t not in TOPICS for t in value
+                not isinstance(t, str) or canonical_topic(t) not in TOPICS for t in value
             ):
                 raise ValueError("Выберите категории из списка")
-            result[key] = list(dict.fromkeys(value))
+            result[key] = list(dict.fromkeys(canonical_topic(topic) for topic in value))
         if key == "keywords":
             if (
                 not isinstance(value, list)
@@ -107,13 +125,26 @@ def validate_changes(changes: dict) -> dict:
 
 
 def matches_article(user: User, article: Article, *, notifications: bool = False) -> bool:
-    topics = user.notify_topics if notifications else user.topics
+    topics = {
+        canonical_topic(key) for key in (user.notify_topics if notifications else user.topics)
+    }
+    country = profile_country(user)
+    article_country = (
+        "UA" if article.category == "ukraine" else COUNTRY_BY_SOURCE.get(article.source_key)
+    )
     content = f"{article.title} {article.summary}".casefold()
-    return article.category in topics or any(k in content for k in user.keywords)
+    return (
+        article.category in topics - {"country"}
+        or ("country" in topics and country is not None and country == article_country)
+        or any(k in content for k in user.keywords)
+    )
 
 
 def personal_filter(user: User):
-    conditions = [Article.category.in_(user.topics)]
+    topics = {canonical_topic(key) for key in user.topics}
+    conditions = [Article.category.in_(topics - {"country"})]
+    if "country" in topics:
+        conditions.append(_country_filter(profile_country(user)))
     for word in user.keywords:
         conditions.append(
             func.lower(Article.title + " " + Article.summary).contains(word, autoescape=True)
@@ -181,6 +212,7 @@ class Store:
             return user
 
     async def toggle_topic(self, user_id: int, topic: str, *, notifications: bool = False) -> User:
+        topic = canonical_topic(topic)
         if topic not in TOPICS:
             raise ValueError("Неизвестная категория")
         field = "notify_topics" if notifications else "topics"
@@ -190,7 +222,7 @@ class Store:
             )
             if user is None:
                 raise ValueError("Начните с /start")
-            topics = list(getattr(user, field))
+            topics = list(dict.fromkeys(canonical_topic(key) for key in getattr(user, field)))
             if topic in topics:
                 topics.remove(topic)
             else:
@@ -254,9 +286,14 @@ class Store:
             elif category is None:
                 statement = statement.where(personal_filter(user))
             if category:
+                category = canonical_topic(category)
                 if category not in TOPICS:
                     raise ValueError("Неизвестная категория")
-                statement = statement.where(Article.category == category)
+                statement = statement.where(
+                    _country_filter(profile_country(user))
+                    if category == "country"
+                    else Article.category == category
+                )
             if query:
                 if not 2 <= len(query.strip()) <= 100:
                     raise ValueError("Поисковый запрос: от 2 до 100 символов")
@@ -271,7 +308,7 @@ class Store:
                 else statement
             )
             if user.region == "ua" and not favorites:
-                statement = statement.order_by(case((Article.category == "ukraine", 0), else_=1))
+                statement = statement.order_by(case((_country_filter("UA"), 0), else_=1))
             statement = (
                 statement.order_by(Article.published_at.desc(), Article.id.desc())
                 .offset(max(0, min(offset, 10000)))

@@ -31,10 +31,10 @@ class User(Base):
     timezone_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
     region: Mapped[str] = mapped_column(String(10), default="world")
     topics: Mapped[list] = mapped_column(
-        JSON, default=lambda: ["world", "ukraine", "economy", "technology", "science"]
+        JSON, default=lambda: ["world", "country", "economy", "technology", "science"]
     )
     notify_topics: Mapped[list] = mapped_column(
-        JSON, default=lambda: ["world", "ukraine", "economy", "technology", "science"]
+        JSON, default=lambda: ["world", "country", "economy", "technology", "science"]
     )
     keywords: Mapped[list] = mapped_column(JSON, default=list)
     morning_enabled: Mapped[bool] = mapped_column(Boolean, default=False)

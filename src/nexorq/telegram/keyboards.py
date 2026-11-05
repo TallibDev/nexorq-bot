@@ -13,8 +13,11 @@ MENU = (
 )
 
 
-def main_menu() -> InlineKeyboardMarkup:
-    return inline([[(label, f"nq:nav:{section}") for label, section in row] for row in MENU])
+def main_menu(*, resume_setup: bool = False) -> InlineKeyboardMarkup:
+    rows = [[(label, f"nq:nav:{section}") for label, section in row] for row in MENU]
+    if resume_setup:
+        rows.append([("Продолжить настройку", "nq:setup:resume")])
+    return inline(rows)
 
 
 def inline(rows: list[list[tuple[str, str]]]) -> InlineKeyboardMarkup:

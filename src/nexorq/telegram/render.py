@@ -5,7 +5,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from nexorq.domain.geography import CONTINENTS, country_name
 from nexorq.domain.models import Article, User
-from nexorq.domain.store import TOPICS
+from nexorq.domain.store import TOPICS, canonical_topic, profile_country
+from nexorq.news.feeds import COUNTRY_BY_SOURCE
 from nexorq.telegram.i18n import LANGUAGES, tr
 
 
@@ -56,7 +57,7 @@ def render_article(
     article: Article, timezone: str, *, details: bool = False, language: str = "ru"
 ) -> str:
     heading = article_metadata(article, timezone)
-    category = tr(language, TOPICS.get(article.category, "Новости"))
+    category = article_topic(article, language)
     title = short_text(article.title, 300)
     excerpt = short_text(article.summary or "", 900 if details else 280)
     parts = [heading, category, "", title]
@@ -69,8 +70,20 @@ def render_article(
     return "\n".join(parts)
 
 
-def selected_topics(values: list[str], language: str = "ru") -> str:
-    return ", ".join(tr(language, TOPICS[key]) for key in values if key in TOPICS) or tr(
+def topic_label(key: str, language: str, country: str | None = None) -> str:
+    if key == "country" and country:
+        return country_name(country, language)
+    return tr(language, TOPICS.get(key, "Новости"))
+
+
+def article_topic(article: Article, language: str) -> str:
+    country = "UA" if article.category == "ukraine" else COUNTRY_BY_SOURCE.get(article.source_key)
+    return topic_label(canonical_topic(article.category), language, country)
+
+
+def selected_topics(values: list[str], language: str = "ru", country: str | None = None) -> str:
+    topics = dict.fromkeys(canonical_topic(key) for key in values)
+    return ", ".join(topic_label(key, language, country) for key in topics if key in TOPICS) or tr(
         language, "не выбраны"
     )
 
@@ -102,7 +115,11 @@ def render_preferences(user: User, language: str = "ru") -> str:
             tr(language, "Часовой пояс: {timezone}", timezone=user.timezone) + confirmation,
             tr(language, "Регион: {region}", region=region),
             tr(language, "Язык: {name}", name=LANGUAGES[language]),
-            tr(language, "Темы ленты: {topics}", topics=selected_topics(user.topics, language)),
+            tr(
+                language,
+                "Темы ленты: {topics}",
+                topics=selected_topics(user.topics, language, profile_country(user)),
+            ),
             tr(
                 language,
                 "Ключевые слова: {keywords}",

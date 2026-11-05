@@ -8,6 +8,7 @@ from aiogram.client.session.base import BaseSession
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import (
     AnswerCallbackQuery,
+    DeleteMessage,
     EditMessageReplyMarkup,
     EditMessageText,
     SendDocument,
@@ -43,6 +44,9 @@ class OfflineTelegramSession(BaseSession):
         if isinstance(method, EditMessageReplyMarkup) and self.reject_edits:
             raise TelegramBadRequest(method, "Bad Request: message is not modified")
         if isinstance(method, AnswerCallbackQuery):
+            return True
+        if isinstance(method, DeleteMessage):
+            self.panels.pop((int(method.chat_id), method.message_id), None)
             return True
         rich = getattr(method, "rich_message", None)
         if self.reject_remote_photo and rich and isinstance(rich.blocks[0].photo.media, str):
@@ -302,6 +306,63 @@ async def test_settings_validation_and_cancel_keep_existing_preferences(ui, mvp_
     assert await mvp_store.get_state(USER_ID) is None
     await ui.start_existing()
     assert (await mvp_store.get_user(USER_ID)).morning_time == "09:15"
+
+
+@pytest.mark.parametrize(
+    "command, heading",
+    [
+        ("/menu", "Главное меню"),
+        ("/start", "Главное меню"),
+        ("/favorites", "Избранное"),
+        ("/news", "Персональная лента"),
+    ],
+)
+async def test_commands_replace_the_country_picker_during_onboarding(
+    ui, mvp_store, command, heading
+):
+    await ui.send("/start")
+    panel_id = ui.messages[-1].message_id
+    await ui.click("nq:loc:continent:EU", message_id=panel_id)
+    await ui.send(command)
+    assert len(ui.messages) == 1 and ui.messages[-1].message_id == panel_id
+    assert heading in ui.messages[-1].text
+    assert not (await mvp_store.get_user(USER_ID)).onboarding_complete
+    await ui.click("nq:loc:country:UA", message_id=panel_id)
+    assert (await mvp_store.get_user(USER_ID)).country_code is None
+    if command in {"/start", "/menu"}:
+        assert ui.callback("Продолжить настройку") == "nq:setup:resume"
+        assert ui.callback("Помощь") == "nq:nav:help"
+
+
+async def test_region_back_returns_to_interests_and_country_label_follows_selection(ui, mvp_store):
+    await ui.start_existing()
+    await ui.send("Интересы")
+    panel_id = ui.messages[-1].message_id
+    await ui.click(ui.callback("Регион"), message_id=panel_id)
+    await ui.click(ui.callback("Назад"), message_id=panel_id)
+    assert "Ваши интересы" in ui.messages[-1].text
+    await ui.click(ui.callback("Регион"), message_id=panel_id)
+    await ui.click("nq:loc:continent:NA", message_id=panel_id)
+    await ui.click("nq:loc:country:CA", message_id=panel_id)
+    await ui.click("nq:loc:zone:CA:0", message_id=panel_id)
+    assert len(ui.messages) == 2 and ui.messages[-1].message_id == panel_id
+    assert (await mvp_store.get_user(USER_ID)).country_code == "CA"
+    rows = ui.messages[-1].reply_markup.inline_keyboard
+    assert any(button.text == "✓ Канада" for row in rows for button in row)
+    for label in ("Ключевые слова", "Регион"):
+        assert any(len(row) == 1 and row[0].text == label for row in rows)
+
+
+async def test_main_navigation_on_another_panel_closes_the_region_picker(ui, mvp_store):
+    await ui.start_existing()
+    home_id = ui.messages[-1].message_id
+    await ui.send("/settings")
+    location_id = ui.messages[-1].message_id
+    await ui.click(ui.callback("Регион"), message_id=location_id)
+    await ui.click("nq:nav:favorites", message_id=home_id)
+    assert [panel.message_id for panel in ui.messages] == [home_id]
+    assert "Избранное" in ui.messages[-1].text
+    assert not (await mvp_store.get_state(USER_ID))[0].startswith("location")
 
 
 async def test_feed_and_notification_topics_are_independent(ui, mvp_store):

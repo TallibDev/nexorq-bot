@@ -1,7 +1,7 @@
 # Официальные источники NEXORQ
 
 Условия использования и реальные HTTPS-ответы проверены **2026-11-05**.
-Встроены четыре ленты трёх официальных издателей. Токены, платные API и загрузка
+Встроены семь лент издателей. Токены, платные API и загрузка
 полных страниц статей для сбора не нужны.
 
 | Ключ | Источник / категория | Фиксированный RSS | Правила |
@@ -10,6 +10,9 @@
 | `ecb` | European Central Bank / `economy` | [Пресс-релизы, выступления и интервью](https://www.ecb.europa.eu/rss/press.html) | [Disclaimer & copyright](https://www.ecb.europa.eu/services/using-our-site/disclaimer/html/index.en.html) |
 | `nasa_technology` | NASA Technology / `technology` | [Technology](https://www.nasa.gov/technology/feed/) | [NASA Images and Media Usage Guidelines](https://www.nasa.gov/nasa-brand-center/images-and-media/) |
 | `nasa` | NASA / `science` | [News Releases](https://www.nasa.gov/news-release/feed/) | [NASA Images and Media Usage Guidelines](https://www.nasa.gov/nasa-brand-center/images-and-media/) |
+| `pravda_ua` | Українська правда / `country` (Украина) | [Новини](https://www.pravda.com.ua/rss/view_news/) | [Правила использования](https://www.pravda.com.ua/rules/) |
+| `govuk_news` | GOV.UK / `country` (Великобритания) | [News and communications](https://www.gov.uk/search/news-and-communications.atom) | [Terms and conditions](https://www.gov.uk/help/terms-conditions) |
+| `canada_news` | Government of Canada / `country` (Канада) | [All National News](https://www.canada.ca/en/news/subscribe-emails.html) | [Terms and conditions](https://www.canada.ca/en/transparency/terms.html) |
 
 Адреса сверены с официальными каталогами [Federal Reserve](https://www.federalreserve.gov/feeds/feeds.htm),
 [ECB](https://www.ecb.europa.eu/home/html/rss.en.html) и [NASA](https://www.nasa.gov/rss-feeds/).
@@ -31,6 +34,9 @@
   `content:encoded` бот может показать полный редакционный текст и одну фотографию
   с подтверждёнными правами. Правила NASA допускают информационное использование
   материалов агентства с указанием источника. [Условия NASA](https://www.nasa.gov/nasa-brand-center/images-and-media/)
+- «Українська правда», GOV.UK и Canada.ca дают заголовки с именем издателя и прямой
+  ссылкой. Карточка использует обложку NEXORQ. Украинская лента подключена для
+  некоммерческого использования с указанием источника и ссылкой на материал.
 
 Полный текст NASA хранится отдельными абзацами. Адаптер удаляет HTML, навигацию,
 служебные и внешние встраиваемые блоки. Для анонсов, материалов с отметкой об авторских
@@ -52,16 +58,18 @@
 
 ## Честное покрытие тем
 
-Реальные категории этого списка: `economy`, `science`, `technology`. Лента NASA
+Темы с материалами этого списка — экономика, наука, технологии и новости стран.
+Лента NASA
 Technology содержит также погоду и другие темы. В `technology` попадают только
 элементы, у которых категория самого издателя содержит `technology` или
 `technologies`; заголовок не используется для угадывания категории. Эта узкая
 лента идёт перед общей NASA, чтобы при дедупликации сохранить более точную тему.
 
-Темы `world`, `ukraine`, `business`, `ai`, `crypto` этим списком пока не покрыты.
-Отдельные новости о компаниях или применении ИИ не означают полноценной ленты
-этих тем. Украинский источник не добавлен: страница НБУ при проверке возвращала
-403, поэтому действующая RSS-лента и условия её использования не подтверждены.
+Тема `country` выбирает ленту по стране профиля. Отдельные источники подключены для
+Украины, Великобритании и Канады. Для США в эту тему попадают пресс-релизы Federal
+Reserve Board. Прежняя тема `ukraine` читается как тема страны, чтобы сохранить
+выбор в существующих профилях. Остальные страны можно выбрать для часового пояса.
+Темы `world`, `business`, `ai`, `crypto` пока ожидают своих источников.
 
 ## Ограничения и обработка недоверенных данных
 
@@ -102,7 +110,7 @@ Fingerprint — SHA-256 полного очищенного заголовка �
 
 ## Реальная проверка
 
-Все четыре встроенные ленты дали HTTP 200 без редиректов через готовый
+Все семь встроенных лент дали HTTP 200 без редиректов через готовый
 `fetch_feed`; запись в БД и отправка Telegram-сообщений не выполнялись.
 
 | Источник | Принято элементов | Полных текстов | Фото с атрибуцией |
@@ -111,6 +119,9 @@ Fingerprint — SHA-256 полного очищенного заголовка �
 | ECB | 15 | 0 | 0 |
 | NASA Technology | 4 | 4 | 2 |
 | NASA | 10 | 8 | 5 |
+| Українська правда | 20 | 0 | 0 |
+| GOV.UK | 20 | 0 | 0 |
+| Government of Canada | 98 | 0 | 0 |
 
 Это снимок проверки, а не гарантия частоты или состава будущих публикаций.
 В начале проверки OpenSSL не смог проверить цепочку ECB из-за отсутствующего

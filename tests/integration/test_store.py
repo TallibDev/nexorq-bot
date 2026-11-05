@@ -8,17 +8,17 @@ from nexorq.domain.models import Article, Audit, Source
 pytestmark = pytest.mark.integration
 
 
-async def seed_article(store, *, suffix="one", category="economy"):
+async def seed_article(store, *, suffix="one", category="economy", source_key="fixture"):
     async with store.sessions.begin() as session:
-        if await session.get(Source, "fixture") is None:
+        if await session.get(Source, source_key) is None:
             session.add(
                 Source(
-                    key="fixture", name="Fixture", url="https://example.org/rss", category="economy"
+                    key=source_key, name="Fixture", url="https://example.org/rss", category=category
                 )
             )
             await session.flush()
         article = Article(
-            source_key="fixture",
+            source_key=source_key,
             source_name="Fixture",
             title="Economy " + suffix,
             summary="A short permitted announcement",
@@ -80,3 +80,22 @@ async def test_personal_feed_favorites_export_and_deletion_are_owner_scoped(mvp_
     assert await mvp_store.get_article(article_id) is not None
     async with mvp_store.sessions() as session:
         assert (await session.scalar(select(Audit))).actor_id == 0
+
+
+async def test_country_topic_follows_country_in_feed_and_notifications(mvp_store):
+    from nexorq.domain.store import matches_article
+
+    user_id = 81000004
+    await mvp_store.ensure_user(user_id, user_id)
+    await mvp_store.update_user(user_id, topics=["ukraine"], notify_topics=["ukraine"], region="ua")
+    ukraine = await seed_article(mvp_store, suffix="ua", category="country", source_key="pravda_ua")
+    canada = await seed_article(
+        mvp_store, suffix="ca", category="country", source_key="canada_news"
+    )
+    await seed_article(mvp_store, suffix="world")
+    assert [a.id for a in await mvp_store.list_articles(user_id)] == [ukraine]
+    user = await mvp_store.update_user(user_id, continent="NA", country_code="CA", region="world")
+    assert [a.id for a in await mvp_store.list_articles(user_id)] == [canada]
+    (article,) = await mvp_store.list_articles(user_id, category="country")
+    assert article.id == canada and matches_article(user, article, notifications=True)
+    assert not matches_article(user, await mvp_store.get_article(ukraine), notifications=True)

@@ -17,8 +17,9 @@ from aiogram.types import (
 )
 
 from nexorq.domain.models import Article, User
-from nexorq.domain.store import TOPICS, Store
+from nexorq.domain.store import TOPICS, Store, canonical_topic, profile_country
 from nexorq.news.article_content import article_image_license_url, valid_article_image_url
+from nexorq.news.feeds import COUNTRY_BY_SOURCE
 from nexorq.telegram.article_card import article_message, cover_photo
 from nexorq.telegram.i18n import normalize_language, tr
 from nexorq.telegram.keyboards import article_keyboard, inline, main_menu
@@ -31,6 +32,7 @@ from nexorq.telegram.render import (
     safe_original_url,
     selected_topics,
     short_text,
+    topic_label,
 )
 from nexorq.telegram.screens import Screen, missing_message, unchanged_message
 
@@ -132,16 +134,18 @@ class _MvpUI:
             await screen.show(screen.t("Ваш Telegram ID: {user_id}", user_id=user_id))
             return
         if command == "/help" or text == "Помощь":
-            await self.store.clear_state(user_id)
-            await screen.show(HELP_TEXT, main_menu())
+            if user is None:
+                await screen.show(HELP_TEXT, main_menu())
+            else:
+                await self._section(screen, user, "help")
             return
         if command in ADMIN_COMMANDS and user_id not in self.admin_ids:
             await screen.show("Эта команда доступна только администратору.")
             return
         if command == "/start":
+            first_start = user is None
             user = await self.store.ensure_user(user_id, user_id, language=language)
-            await self.store.clear_state(user_id)
-            if not user.onboarding_complete:
+            if first_start:
                 await self.setup.start(screen, user, setup=True)
             else:
                 await self._section(screen, user, "home")
@@ -150,11 +154,10 @@ class _MvpUI:
             await screen.show("Начните с /start, чтобы создать свой профиль.")
             return
         if command == "/cancel":
-            await self.store.clear_state(user_id)
-            await screen.show("Ввод отменён. Выберите раздел.", main_menu())
+            await self._section(screen, user, "home")
             return
         if command in ADMIN_COMMANDS:
-            await self.store.clear_state(user_id)
+            screen = await self._leave_panel(screen, user_id)
             if command in ("/pause_delivery", "/resume_delivery"):
                 await self.store.set_delivery_paused(command == "/pause_delivery", user_id)
                 await self._admin(screen)
@@ -183,8 +186,8 @@ class _MvpUI:
         state = await self.store.get_state(user_id)
         if state and state[0] == "location_manual":
             route, user = await self.setup.input_timezone(screen, user, text)
-            if route == "settings":
-                await self._settings(replace(screen, edit_id=state[1].get("panel_id")), user)
+            if route:
+                await self._section(replace(screen, edit_id=state[1].get("panel_id")), user, route)
             return
         if state and state[0].startswith("input_"):
             await self._accept_input(screen, user, state, text)
@@ -192,10 +195,12 @@ class _MvpUI:
         if state and state[0] == "onboarding_timezone":
             await self._timezone_confirmation(screen, user)
             return
-        if not user.onboarding_complete:
-            await self.setup.start(screen, user, setup=True)
+        if state and state[0] in {"location", "language"}:
             return
-        await screen.show("Выберите раздел в меню. Для поиска откройте «Новости».", main_menu())
+        await screen.show(
+            "Выберите раздел в меню. Для поиска откройте «Новости».",
+            main_menu(resume_setup=not user.onboarding_complete),
+        )
 
     async def callback(self, callback: CallbackQuery) -> None:
         message = callback.message
@@ -238,19 +243,40 @@ class _MvpUI:
         finally:
             await callback.answer(screen.t(answer) if answer else None)
 
+    async def _leave_panel(self, screen: Screen, user_id: int) -> Screen:
+        state = await self.store.get_state(user_id)
+        if state is None:
+            return screen
+        if state[0] in {"location", "location_manual", "language"}:
+            panel_id = state[1].get("panel_id")
+            if type(panel_id) is int and panel_id > 0:
+                if screen.edit_id is None:
+                    screen = replace(screen, edit_id=panel_id)
+                elif screen.edit_id != panel_id:
+                    try:
+                        await screen.message.bot.delete_message(screen.message.chat.id, panel_id)
+                    except TelegramBadRequest as error:
+                        if not any(
+                            reason in error.message.lower()
+                            for reason in (
+                                "message to delete not found",
+                                "message can't be deleted",
+                            )
+                        ):
+                            raise
+        await self.store.clear_state(user_id)
+        return screen
+
     async def _section(self, screen: Screen, user: User, section: str) -> None:
         if section not in {"home", "news", "favorites", "interests", "notify", "settings", "help"}:
             raise ValueError(STALE)
-        await self.store.clear_state(user.telegram_id)
-        if not user.onboarding_complete:
-            await self.setup.start(screen, user, setup=True)
-            return
+        screen = await self._leave_panel(screen, user.telegram_id)
         if section == "home":
             await screen.show(
-                screen.t("NEXORQ — новости по вашим интересам.")
+                screen.t("Главное меню")
                 + "\n\n"
-                + render_preferences(user, screen.language),
-                main_menu(),
+                + screen.t("NEXORQ — новости по вашим интересам."),
+                main_menu(resume_setup=not user.onboarding_complete),
             )
         elif section == "news":
             await self._feed(screen, user, {})
@@ -263,7 +289,7 @@ class _MvpUI:
         elif section == "settings":
             await self._settings(screen, user)
         else:
-            await screen.show(HELP_TEXT, main_menu())
+            await screen.show(HELP_TEXT, main_menu(resume_setup=not user.onboarding_complete))
 
     async def _timezone_confirmation(self, screen: Screen, user: User) -> None:
         await screen.show(
@@ -283,43 +309,65 @@ class _MvpUI:
 
     async def _topics(self, screen: Screen, user: User, *, notifications: bool = False) -> None:
         selected = user.notify_topics if notifications else user.topics
+        active = {canonical_topic(key) for key in selected}
+        country = profile_country(user)
         mode = "notify" if notifications else "feed"
         choices = [
-            (f"{'✓ ' if key in selected else ''}{label}", f"nq:topic:{mode}:{key}")
-            for key, label in TOPICS.items()
+            (
+                f"{'✓ ' if key in active else ''}{topic_label(key, screen.language, country)}",
+                f"nq:topic:{mode}:{key}",
+            )
+            for key in TOPICS
         ]
         rows = [choices[index : index + 2] for index in range(0, len(choices), 2)]
         if notifications:
             title = "Темы уведомлений"
             description = "Выберите темы сводок и срочных. Темы ручной ленты сохраняются отдельно."
-            route = "nq:nav:notify" if user.onboarding_complete else "nq:setup:notify"
-            rows.append([("К уведомлениям", route)])
+            rows.append([("К уведомлениям", "nq:nav:notify")])
         else:
             title = "Ваши интересы"
             description = (
                 "Выберите темы персональной ленты. Ключевые слова добавляют подходящие "
                 "публикации из других тем. Отсутствие материалов в теме не создаёт рассылку."
             )
-            rows.append([("Ключевые слова", "nq:input:keywords"), ("Регион", "nq:region")])
+            rows.extend(
+                [[("Ключевые слова", "nq:input:keywords")], [("Регион", "nq:region:interests")]]
+            )
             if user.onboarding_complete:
                 rows.extend(
                     [
                         [("Готово — открыть новости", "nq:nav:news")],
-                        [("Главное меню", "nq:nav:home")],
                     ]
                 )
             else:
-                rows.append([("Продолжить", "nq:setup:notify")])
+                route = "notify" if user.country_code and user.timezone_confirmed else "resume"
+                rows.append([("Продолжить", f"nq:setup:{route}")])
+            rows.append([("Главное меню", "nq:nav:home")])
         lines = [
             screen.t(title),
             "",
             screen.t(description),
             "",
-            screen.t("Выбрано: {topics}", topics=selected_topics(selected, screen.language)),
             screen.t(
-                "Ключевые слова: {keywords}", keywords=", ".join(user.keywords) or screen.t("нет")
+                "Выбрано: {topics}", topics=selected_topics(selected, screen.language, country)
             ),
         ]
+        if not notifications:
+            lines.extend(
+                [
+                    "",
+                    screen.t(
+                        "Регион: {region}",
+                        region=topic_label("country", screen.language, country)
+                        if country
+                        else screen.t("не выбран"),
+                    ),
+                    screen.t(
+                        "Ключевые слова: {keywords}",
+                        keywords=", ".join(user.keywords) or screen.t("нет"),
+                    ),
+                ]
+            )
         await screen.show("\n".join(lines), inline(rows))
 
     async def _settings(self, screen: Screen, user: User) -> None:
@@ -366,7 +414,10 @@ class _MvpUI:
                 start=user.quiet_start,
                 end=user.quiet_end,
             ),
-            screen.t("Темы: {topics}", topics=selected_topics(user.notify_topics, screen.language)),
+            screen.t(
+                "Темы: {topics}",
+                topics=selected_topics(user.notify_topics, screen.language, profile_country(user)),
+            ),
             "",
             screen.t(
                 "Срочные проверяет администратор. Тихие часы действуют для всех рассылок. "
@@ -398,19 +449,24 @@ class _MvpUI:
             [("Тихие часы", "nq:quiet"), ("Темы уведомлений", "nq:topics:notify")],
             [("Часовой пояс", "nq:input:timezone")],
         ]
-        if user.onboarding_complete:
-            rows.append([("Главное меню", "nq:nav:home")])
-        else:
+        if not user.onboarding_complete and user.country_code and user.timezone_confirmed:
             rows.append([("Завершить настройку", "nq:setup:done")])
+        elif not user.onboarding_complete:
+            rows.append([("Продолжить настройку", "nq:setup:resume")])
+        rows.append([("Главное меню", "nq:nav:home")])
         await screen.show("\n".join(lines), inline(rows))
 
-    def _feed_navigation(self, view_id: str, offset: int, has_next: bool) -> InlineKeyboardMarkup:
+    def _feed_navigation(
+        self, view_id: str, offset: int, has_next: bool, *, select_country: bool = False
+    ) -> InlineKeyboardMarkup:
         navigation = []
         if offset:
             navigation.append(("‹ Назад", f"nq:page:{view_id}:{offset - 1}"))
         if has_next and offset < 10000:
             navigation.append(("Далее ›", f"nq:page:{view_id}:{offset + 1}"))
         rows = [navigation] if navigation else []
+        if select_country:
+            rows.append([("Выбрать страну", "nq:region:news")])
         rows.extend(
             [
                 [("Моя лента", "nq:nav:news"), ("Категории", "nq:categories")],
@@ -441,7 +497,9 @@ class _MvpUI:
         offset: int = 0,
         view_id: str | None = None,
     ) -> None:
-        category = filters.get("category")
+        raw_category = filters.get("category")
+        category = canonical_topic(raw_category) if raw_category else None
+        country = profile_country(user)
         query = filters.get("query")
         favorites = bool(filters.get("favorites"))
         articles = await self.store.list_articles(
@@ -457,7 +515,9 @@ class _MvpUI:
         elif query:
             heading = screen.t("Поиск в вашей ленте: {query}", query=short_text(query, 100))
         elif category:
-            heading = screen.t("Новости · {category}", category=screen.t(TOPICS[category]))
+            heading = screen.t(
+                "Новости · {category}", category=topic_label(category, screen.language, country)
+            )
         else:
             heading = screen.t("Персональная лента")
         new_view = view_id is None
@@ -480,6 +540,10 @@ class _MvpUI:
                 explanation = "Совпадений нет. Попробуйте другой запрос или измените интересы."
             elif offset:
                 explanation = "На этой странице материалов больше нет. Вернитесь на предыдущую."
+            elif category == "country" and not country:
+                explanation = "Выберите страну, чтобы открыть её новости."
+            elif category == "country" and country not in COUNTRY_BY_SOURCE.values():
+                explanation = "Для этой страны пока нет подключённых источников."
             else:
                 explanation = (
                     "Подходящих новостей пока нет. Попробуйте другую категорию или измените "
@@ -487,7 +551,7 @@ class _MvpUI:
                 )
             await screen.show(
                 f"{heading}\n\n{screen.t(explanation)}",
-                self._feed_navigation(view_id, offset, False),
+                self._feed_navigation(view_id, offset, False, select_country=category == "country"),
             )
         now = monotonic()
         key = (user.telegram_id, view_id)
@@ -575,6 +639,7 @@ class _MvpUI:
             raise ValueError(STALE)
         previous = await self.store.get_state(user.telegram_id)
         onboarding = bool(previous and previous[0] == "onboarding_timezone")
+        screen = await self._leave_panel(screen, user.telegram_id)
         await self.store.set_state(
             user.telegram_id,
             "input_" + field,
@@ -634,13 +699,20 @@ class _MvpUI:
         user_id = user.telegram_id
         if len(parts) == 3 and parts[1] == "nav":
             await self._section(screen, user, parts[2])
+        elif data == "nq:lang:open":
+            await self.setup.language(await self._leave_panel(screen, user_id), user, setup=False)
         elif len(parts) >= 3 and parts[1] in ("loc", "lang"):
             route, user = await self.setup.handle(screen, user, parts)
-            screen = replace(screen, language=user.language)
-            if route == "topics":
-                await self._topics(screen, user)
-            elif route == "settings":
-                await self._settings(screen, user)
+            if route:
+                await self._section(replace(screen, language=user.language), user, route)
+        elif data == "nq:setup:resume":
+            if user.onboarding_complete:
+                return STALE
+            screen = await self._leave_panel(screen, user_id)
+            if user.country_code and user.timezone_confirmed:
+                await self.setup.language(screen, user, setup=True)
+            else:
+                await self.setup.start(screen, user, setup=True)
         elif data == "nq:setup:notify":
             if user.onboarding_complete or not user.country_code or not user.timezone_confirmed:
                 return STALE
@@ -657,13 +729,7 @@ class _MvpUI:
                 main_menu(),
             )
         elif data == "nq:cancel":
-            await self.store.clear_state(user_id)
-            if user.onboarding_complete:
-                await screen.show("Ввод отменён. Выберите раздел.", main_menu())
-            elif user.country_code:
-                await self._topics(screen, user)
-            else:
-                await self.setup.start(screen, user, setup=True)
+            await self._section(screen, user, "home")
         elif data == "nq:tz:confirm":
             state = await self.store.get_state(user_id)
             if not state or state[0] != "onboarding_timezone":
@@ -674,7 +740,7 @@ class _MvpUI:
         elif len(parts) == 3 and parts[1] == "input":
             await self._begin_input(screen, user, parts[2])
         elif len(parts) == 4 and parts[1] == "topic":
-            if parts[2] not in ("feed", "notify") or parts[3] not in TOPICS:
+            if parts[2] not in ("feed", "notify") or canonical_topic(parts[3]) not in TOPICS:
                 return STALE
             notifications = parts[2] == "notify"
             user = await self.store.toggle_topic(user_id, parts[3], notifications=notifications)
@@ -686,8 +752,13 @@ class _MvpUI:
             user = await self.store.update_user(user_id, keywords=[])
             await self.store.clear_state(user_id)
             await self._topics(screen, user)
-        elif parts[1:] in (["region"], ["region", "world"], ["region", "ua"]):
-            await self.setup.start(screen, user, setup=not user.onboarding_complete)
+        elif parts[1] == "region" and parts[2:] in ([], ["world"], ["ua"], ["interests"], ["news"]):
+            return_to = (
+                parts[2] if len(parts) == 3 and parts[2] in {"interests", "news"} else "settings"
+            )
+            await self.setup.start(
+                await self._leave_panel(screen, user_id), user, setup=False, return_to=return_to
+            )
         elif len(parts) == 3 and parts[1] == "toggle" and parts[2] in TOGGLE_FIELDS:
             field = parts[2]
             user = await self.store.update_user(user_id, **{field: not getattr(user, field)})
@@ -746,7 +817,11 @@ class _MvpUI:
             user = await self.store.update_user(user_id, urgent_limit=int(parts[2]))
             await self._notifications(screen, user)
         elif data == "nq:categories":
-            choices = [(label, f"nq:category:{key}") for key, label in TOPICS.items()]
+            screen = await self._leave_panel(screen, user_id)
+            country = profile_country(user)
+            choices = [
+                (topic_label(key, screen.language, country), f"nq:category:{key}") for key in TOPICS
+            ]
             await screen.show(
                 "Выберите категорию. Здесь можно смотреть темы вне вашей персональной ленты.",
                 inline(
@@ -754,8 +829,8 @@ class _MvpUI:
                     + [[("Моя лента", "nq:nav:news"), ("Главное меню", "nq:nav:home")]]
                 ),
             )
-        elif len(parts) == 3 and parts[1] == "category" and parts[2] in TOPICS:
-            await self._feed(screen, user, {"category": parts[2]})
+        elif len(parts) == 3 and parts[1] == "category" and canonical_topic(parts[2]) in TOPICS:
+            await self._feed(await self._leave_panel(screen, user_id), user, {"category": parts[2]})
         elif len(parts) == 4 and parts[1] == "page":
             if not re.fullmatch(r"\d{1,5}", parts[3]):
                 return STALE
@@ -896,7 +971,9 @@ class _MvpUI:
                         f"{name} · {on_off(source.enabled, screen.language)}",
                         screen.t(
                             "Тема: {topic}",
-                            topic=screen.t(TOPICS.get(source.category, source.category)),
+                            topic=topic_label(
+                                source.category, screen.language, COUNTRY_BY_SOURCE.get(source.key)
+                            ),
                         ),
                         screen.t("Последний успешный сбор: {success}", success=success),
                         screen.t(

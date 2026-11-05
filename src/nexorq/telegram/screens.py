@@ -44,7 +44,7 @@ class Screen:
 
     async def show(
         self, content: str | InputRichMessage, markup: InlineKeyboardMarkup | None = None
-    ) -> None:
+    ) -> int:
         keyboard = self.keyboard(markup) if markup is not None else None
         if isinstance(content, str):
             text_args = {
@@ -65,15 +65,16 @@ class Screen:
                 )
             except TelegramBadRequest as error:
                 if unchanged_message(error):
-                    return
+                    return self.edit_id
                 if self.edit_id != self.message.message_id and missing_message(error):
                     # Typed input can outlive the prompt if the user deletes it.
-                    await replace(self, edit_id=None).show(content, markup)
-                    return
+                    return await replace(self, edit_id=None).show(content, markup)
                 raise
+            return self.edit_id
         elif isinstance(content, InputRichMessage):
-            await self.message.bot.send_rich_message(
+            sent = await self.message.bot.send_rich_message(
                 chat_id=self.message.chat.id, rich_message=content, reply_markup=keyboard
             )
         else:
-            await self.message.answer(reply_markup=keyboard, **text_args)
+            sent = await self.message.answer(reply_markup=keyboard, **text_args)
+        return sent.message_id

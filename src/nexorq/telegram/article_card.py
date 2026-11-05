@@ -16,9 +16,8 @@ from aiogram.types import (
 from PIL import Image, ImageDraw, ImageFont
 
 from nexorq.domain.models import Article
-from nexorq.domain.store import TOPICS
 from nexorq.telegram.i18n import tr
-from nexorq.telegram.render import article_metadata, short_text
+from nexorq.telegram.render import article_metadata, article_topic, short_text
 
 
 @lru_cache(maxsize=16)
@@ -80,7 +79,7 @@ def _cover(title: str, source: str, category: str, label: str) -> bytes:
 
 
 def cover_photo(article: Article, language: str) -> BufferedInputFile:
-    category = tr(language, TOPICS.get(article.category, "Новости"))
+    category = article_topic(article, language)
     return BufferedInputFile(
         _cover(
             short_text(article.title, 300),
@@ -103,7 +102,7 @@ def article_message(
     license_url: str | None = None,
     position: str | None = None,
 ) -> InputRichMessage:
-    category = tr(language, TOPICS.get(article.category, "Новости"))
+    category = article_topic(article, language)
     blocks = [InputRichBlockPhoto(photo=InputMediaPhoto(media=photo))]
     if credit:
         blocks.append(InputRichBlockFooter(text=credit))

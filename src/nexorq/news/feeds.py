@@ -46,6 +46,7 @@ class SourceSpec:
     allowed_hosts: tuple[str, ...] = ()
     summary_limit: int = _SUMMARY_LIMIT
     required_category_terms: tuple[str, ...] = ()
+    country_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,7 @@ SOURCES: tuple[SourceSpec, ...] = (
         notice="Federal Reserve Board; public-domain Board text unless otherwise indicated. "
         "Source attribution and original link required; no logos or third-party media. "
         "Terms checked 2026-11-04.",
+        country_code="US",
     ),
     SourceSpec(
         key="ecb",
@@ -109,7 +111,44 @@ SOURCES: tuple[SourceSpec, ...] = (
         "Terms checked 2026-11-05.",
         allowed_hosts=("science.nasa.gov",),
     ),
+    SourceSpec(
+        key="pravda_ua",
+        name="Українська правда",
+        url="https://www.pravda.com.ua/rss/view_news/",
+        category="country",
+        terms_url="https://www.pravda.com.ua/rules/",
+        notice="Non-commercial headline and direct original link with publisher attribution. "
+        "Terms checked 2026-11-05.",
+        summary_limit=0,
+        country_code="UA",
+    ),
+    SourceSpec(
+        key="govuk_news",
+        name="GOV.UK",
+        url="https://www.gov.uk/search/news-and-communications.atom",
+        category="country",
+        terms_url="https://www.gov.uk/help/terms-conditions",
+        notice="UK government announcements; headline and direct original link. "
+        "Terms checked 2026-11-05.",
+        summary_limit=0,
+        country_code="GB",
+    ),
+    SourceSpec(
+        key="canada_news",
+        name="Government of Canada",
+        url="https://api.io.canada.ca/io-server/gc/news/en/v2?sort=publishedDate&orderBy=desc"
+        "&publishedDate%3E=2021-10-25&pick=100&format=atom&atomtitle=National%20News",
+        category="country",
+        terms_url="https://www.canada.ca/en/transparency/terms.html",
+        notice="Canadian government announcements; headline and direct original link. "
+        "Terms checked 2026-11-05.",
+        allowed_hosts=("www.canada.ca",),
+        summary_limit=0,
+        country_code="CA",
+    ),
 )
+
+COUNTRY_BY_SOURCE = {spec.key: spec.country_code for spec in SOURCES if spec.country_code}
 
 
 def canonical_url(url: str) -> str | None:

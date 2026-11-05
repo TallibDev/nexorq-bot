@@ -47,29 +47,34 @@ class ProfileSetup:
     def __init__(self, store: Store):
         self.store = store
 
-    async def start(self, screen: Screen, user: User, *, setup: bool) -> None:
-        await self.store.set_state(
-            user.telegram_id, "location", {"setup": setup, "step": "continent"}
-        )
+    async def start(
+        self, screen: Screen, user: User, *, setup: bool, return_to: str = "home"
+    ) -> None:
         rows = [
             [(labels.get(screen.language, labels["en"]), f"nq:loc:continent:{code}")]
             for code, labels in CONTINENTS.items()
         ]
-        if not setup:
-            rows.append([("К настройкам", "nq:loc:back")])
+        rows.append([("Назад", "nq:loc:back")])
         title = screen.t("Выберите континент")
         if setup:
             title = screen.t("Настройка NEXORQ") + "\n\n" + title
-        await screen.show(title, inline(rows))
+        panel_id = await screen.show(title, inline(rows))
+        await self.store.set_state(
+            user.telegram_id,
+            "location",
+            {"setup": setup, "step": "continent", "panel_id": panel_id, "return_to": return_to},
+        )
 
     async def language(self, screen: Screen, user: User, *, setup: bool) -> None:
-        await self.store.set_state(user.telegram_id, "language", {"setup": setup})
         rows = [
             [(f"✓ {name}" if code == user.language else name, f"nq:lang:{code}")]
             for code, name in LANGUAGES.items()
         ]
         rows.append([("Назад" if setup else "К настройкам", "nq:lang:back")])
-        await screen.show("Выберите язык", inline(rows))
+        panel_id = await screen.show("Выберите язык", inline(rows))
+        await self.store.set_state(
+            user.telegram_id, "language", {"setup": setup, "panel_id": panel_id}
+        )
 
     async def _countries(
         self, screen: Screen, user: User, data: dict, continent: str, page: int = 0
@@ -83,10 +88,11 @@ class ProfileSetup:
             user.telegram_id,
             "location",
             {
-                "setup": data["setup"],
+                **data,
                 "step": "country",
                 "continent": continent,
                 "country_page": page,
+                "panel_id": screen.edit_id,
             },
         )
         title = screen.t("Выберите страну")
@@ -102,7 +108,9 @@ class ProfileSetup:
         rows = _page_rows(options, page, "zpage")
         rows.extend([[("Другой часовой пояс", "nq:loc:manual")], [("Назад", "nq:loc:back")]])
         await self.store.set_state(
-            user.telegram_id, "location", {**data, "step": "timezone", "zone_page": page}
+            user.telegram_id,
+            "location",
+            {**data, "step": "timezone", "zone_page": page, "panel_id": screen.edit_id},
         )
         title = screen.t("Выберите часовой пояс")
         location = screen.t("Страна: {country}", country=country_name(country, screen.language))
@@ -126,7 +134,7 @@ class ProfileSetup:
             await self.language(screen, user, setup=True)
             return None, user
         await self.store.clear_state(user.telegram_id)
-        return "settings", user
+        return data.get("return_to", "settings"), user
 
     async def input_timezone(
         self, screen: Screen, user: User, text: str
@@ -146,14 +154,14 @@ class ProfileSetup:
             return None, user
 
     async def handle(self, screen: Screen, user: User, parts: list[str]) -> tuple[str | None, User]:
-        if parts == ["nq", "lang", "open"] and user.onboarding_complete:
-            await self.language(screen, user, setup=False)
-            return None, user
         state = await self.store.get_state(user.telegram_id)
         if not state or len(parts) < 3 or parts[0] != "nq":
             raise ValueError(STALE)
         name, data = state
         if not isinstance(data.get("setup"), bool):
+            raise ValueError(STALE)
+        panel_id = data.get("panel_id")
+        if panel_id is not None and panel_id != screen.edit_id:
             raise ValueError(STALE)
         if name == "language" and parts[1] == "lang" and len(parts) == 3:
             return await self._select_language(screen, user, parts[2], setup=data["setup"])
@@ -174,21 +182,22 @@ class ProfileSetup:
             raise ValueError(STALE)
         user = await self.store.update_user(user.telegram_id, language=choice)
         await self.store.clear_state(user.telegram_id)
-        return ("topics" if setup else "settings"), user
+        return ("interests" if setup else "settings"), user
 
     async def _select_location(
         self, screen: Screen, user: User, name: str, data: dict, action: list[str]
     ) -> tuple[str | None, User]:
         step = "manual" if name == "location_manual" else data.get("step")
         continent = data.get("continent")
+        return_to = data.get("return_to", "home" if data["setup"] else "settings")
         match step, action:
             case "continent", ["continent", chosen] if chosen in CONTINENTS:
                 await self._countries(screen, user, data, chosen)
-            case "continent", ["back"] if not data["setup"]:
+            case "continent", ["back"]:
                 await self.store.clear_state(user.telegram_id)
-                return "settings", user
+                return return_to, user
             case "country", ["back"]:
-                await self.start(screen, user, setup=data["setup"])
+                await self.start(screen, user, setup=data["setup"], return_to=return_to)
             case "country", ["page", value]:
                 await self._countries(screen, user, data, data["continent"], _index(value))
             case "country", ["country", chosen] if (
